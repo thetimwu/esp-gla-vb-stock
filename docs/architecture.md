@@ -48,7 +48,7 @@ The public component response is an explicit allowlist: component ID, display na
 
 The frontend uses `VITE_API_BASE_URL` (default `/api`) and the Vite server proxies that path to `API_PROXY_TARGET`. The proxy target is server-side configuration and is not exposed to browser code. Public inventory requests use `credentials: omit`; authentication, transaction-history, and administration requests use `credentials: include`. On startup, the frontend checks `GET /api/auth/session` to restore a signed-in account; the backend's `saveUninitialized: false` session configuration avoids creating an anonymous session. A CSRF token is requested when the visitor opens the login page, and after session restoration for an authenticated account. The frontend keeps the CSRF token and account state in memory only; it does not persist passwords, session IDs, or tokens in browser storage. The role-aware header exposes Administration only to ADMIN users. Backend middleware remains authoritative for all protected writes and reads.
 
-Authentication uses an HttpOnly, SameSite=Strict session cookie backed by the PostgreSQL `sessions` table. Session IDs rotate on login; each protected request reloads the account and checks that it remains active and has the required role. Login and authenticated state-changing requests require a synchronizer CSRF token. Login attempts are rate-limited per client IP. No session middleware is applied to public dashboard endpoints.
+Authentication uses an HttpOnly, SameSite=Strict session cookie backed by the PostgreSQL `sessions` table. Session IDs rotate on login; each protected request reloads the account and checks that it remains active and has the required role. Deactivation removes the user's persisted sessions in the same PostgreSQL transaction as the account update, so reactivation requires a fresh login. Login and authenticated state-changing requests require a synchronizer CSRF token. Login attempts are rate-limited per client IP. No session middleware is applied to public dashboard endpoints.
 
 ## Backend responsibilities
 
@@ -133,7 +133,7 @@ The service uses a TypeORM transaction and:
 
 This design prevents concurrent requests from silently overwriting one another and keeps each quantity change attributable and auditable.
 
-`GET /api/transactions` is available to authenticated active ENGINEER and ADMIN users. It supports `limit` (1–100), `offset` (0–100000), and optional `componentId` (UUID), `actionType` (`STOCK_IN`, `STOCK_OUT`, `ADJUSTMENT`), `from`, and `to` ISO timestamps. Date bounds are inclusive and `from` cannot be later than `to`.
+`GET /api/transactions` is available to authenticated active ENGINEER and ADMIN users. It supports `limit` (1–100), `offset` (0–100000), and optional `componentId` (UUID), `actionType` (`STOCK_IN`, `STOCK_OUT`, `ADJUSTMENT`), `from`, and `to` ISO timestamps. Date bounds are inclusive and `from` cannot be later than `to`. Transaction and audit-log pages sort by creation time descending, with record ID descending as a stable tie-breaker.
 
 ## Implementation plan and API milestones
 
@@ -152,7 +152,7 @@ This design prevents concurrent requests from silently overwriting one another a
 - Protected history endpoints: `GET /api/transactions` for active ENGINEER/ADMIN users and `GET /api/admin/audit-logs` for ADMIN users.
 - ADMIN component endpoints: `GET /api/admin/components`, `GET /api/admin/components/:id`, `POST /api/components`, and `PATCH /api/components/:id` for definitions, minimum levels, photo references, attributes, and archive state. Quantity is deliberately not accepted.
 - ADMIN user endpoints: `GET/POST /api/admin/users` and `PATCH /api/admin/users/:userId`. Responses never include password hashes.
-- All state-changing routes require a valid CSRF token. Role and active-account checks are backend middleware; deactivation takes effect on the next protected request.
+- All state-changing routes require a valid CSRF token. Role and active-account checks are backend middleware; deactivation revokes persisted sessions in the account-update transaction.
 - `POST /api/auth/login` is limited to 10 attempts per IP per 15-minute window.
 - Do not add a React frontend or stock mutation endpoints as part of this milestone.
 

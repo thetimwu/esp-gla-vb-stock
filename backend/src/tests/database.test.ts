@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { compare, hash } from "bcryptjs";
 import {
   afterAll,
@@ -8,6 +10,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import request from "supertest";
 import { In } from "typeorm";
@@ -22,6 +25,12 @@ import { Component } from "../entities/Component.js";
 import { StockAction, StockTransaction } from "../entities/StockTransaction.js";
 import { User, UserRole } from "../entities/User.js";
 import { componentReader } from "../services/componentService.js";
+import {
+  componentPhotoStorage,
+  getComponentPhotoDirectory,
+  isManagedComponentPhotoPath,
+  MAX_COMPONENT_PHOTO_BYTES,
+} from "../services/componentPhotoStorage.js";
 
 const logger = createLogger("silent");
 const repository = AppDataSource.getRepository(Component);
@@ -85,6 +94,18 @@ afterEach(async () => {
     await userRepository.delete(userIds);
   }
   if (componentIds.length > 0) {
+    const components = await repository.find({
+      where: { id: In(componentIds) },
+      select: { id: true, photoPath: true },
+    });
+    for (const component of components) {
+      if (
+        component.photoPath &&
+        isManagedComponentPhotoPath(component.photoPath)
+      ) {
+        await componentPhotoStorage.remove(component.photoPath);
+      }
+    }
     await transactionRepository.delete({ componentId: In(componentIds) });
     await auditRepository.delete({ entityId: In(componentIds) });
     await repository.delete(componentIds);
@@ -119,6 +140,13 @@ async function login(user: User, password = "integration-passphrase") {
     .send({ username: user.username, password });
   expect(response.status).toBe(200);
   return { agent, csrfToken: response.body.csrfToken as string };
+}
+
+function getStoredPhotoPath(photoPath: string): string {
+  if (!isManagedComponentPhotoPath(photoPath)) {
+    throw new Error(`Not a managed component photo path: ${photoPath}`);
+  }
+  return join(getComponentPhotoDirectory(), basename(photoPath));
 }
 
 describe("PostgreSQL-backed public API", () => {
@@ -304,6 +332,54 @@ describe("PostgreSQL-backed public API", () => {
     expect((await agent.get("/api/transactions")).status).toBe(401);
   });
 
+  it("limits failed logins and accepts credentials after the window expires", async () => {
+    const user = await createUser(UserRole.ENGINEER);
+    const rateLimitedApp = createApp({
+      checkDatabaseConnection,
+      logger,
+      componentReader,
+      loginRateLimit: { windowMs: 60_000, limit: 2 },
+    });
+    rateLimitedApp.set("trust proxy", 1);
+    const agent = request.agent(rateLimitedApp);
+    const clientIp = "198.51.100.42";
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+
+    try {
+      const csrfToken = (await agent.get("/api/auth/csrf-token")).body
+        .csrfToken as string;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const failedLogin = await agent
+          .post("/api/auth/login")
+          .set("x-forwarded-for", clientIp)
+          .set("x-csrf-token", csrfToken)
+          .send({ username: user.username, password: "incorrect-password" });
+        expect(failedLogin.status).toBe(401);
+        expect(failedLogin.body.error.code).toBe("INVALID_CREDENTIALS");
+      }
+
+      const limitedLogin = await agent
+        .post("/api/auth/login")
+        .set("x-forwarded-for", clientIp)
+        .set("x-csrf-token", csrfToken)
+        .send({ username: user.username, password: "incorrect-password" });
+      expect(limitedLogin.status).toBe(429);
+      expect(limitedLogin.body.error.code).toBe("LOGIN_RATE_LIMITED");
+
+      await vi.advanceTimersByTimeAsync(60_001);
+      const successfulLogin = await agent
+        .post("/api/auth/login")
+        .set("x-forwarded-for", clientIp)
+        .set("x-csrf-token", csrfToken)
+        .send({ username: user.username, password: "integration-passphrase" });
+      expect(successfulLogin.status).toBe(200);
+      expect(successfulLogin.body.user.id).toBe(user.id);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it("enforces Engineer and Admin permissions against PostgreSQL", async () => {
     const engineer = await createUser(UserRole.ENGINEER);
     const { agent, csrfToken } = await login(engineer);
@@ -377,6 +453,33 @@ describe("PostgreSQL-backed public API", () => {
     expect((await agent.get("/api/admin/users")).status).toBe(200);
   });
 
+  it("preserves an active Admin during concurrent deactivation and demotion attempts", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(admin);
+
+    const responses = await Promise.all([
+      agent
+        .patch(`/api/admin/users/${admin.id}`)
+        .set("x-csrf-token", csrfToken)
+        .send({ isActive: false }),
+      agent
+        .patch(`/api/admin/users/${admin.id}`)
+        .set("x-csrf-token", csrfToken)
+        .send({ role: UserRole.ENGINEER }),
+    ]);
+
+    expect(responses.map((response) => response.status)).toEqual([409, 409]);
+    expect(
+      await userRepository.countBy({
+        role: UserRole.ADMIN,
+        isActive: true,
+      }),
+    ).toBe(1);
+    expect(
+      await userRepository.findOneByOrFail({ id: admin.id }),
+    ).toMatchObject({ role: UserRole.ADMIN, isActive: true });
+  });
+
   it("stores actor username snapshots on new component and user audit records", async () => {
     const admin = await createUser(UserRole.ADMIN);
     const { agent, csrfToken } = await login(admin);
@@ -387,6 +490,27 @@ describe("PostgreSQL-backed public API", () => {
     expect(createdComponent.status).toBe(201);
     const componentId = createdComponent.body.component.id as string;
     fixtureComponentIds.push(componentId);
+
+    const updatedComponent = await agent
+      .patch(`/api/components/${componentId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ description: "Updated for audit coverage" });
+    expect(updatedComponent.status).toBe(200);
+    const archivedComponent = await agent
+      .patch(`/api/components/${componentId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: false });
+    expect(archivedComponent.status).toBe(200);
+    const reactivatedComponent = await agent
+      .patch(`/api/components/${componentId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: true });
+    expect(reactivatedComponent.status).toBe(200);
+    const stockOperation = await agent
+      .post(`/api/components/${componentId}/stock-transactions`)
+      .set("x-csrf-token", csrfToken)
+      .send({ type: StockAction.STOCK_IN, quantity: 1 });
+    expect(stockOperation.status).toBe(201);
 
     const createdUser = await agent
       .post("/api/admin/users")
@@ -400,20 +524,79 @@ describe("PostgreSQL-backed public API", () => {
     const userId = createdUser.body.user.id as string;
     fixtureUserIds.push(userId);
 
+    const promotedUser = await agent
+      .patch(`/api/admin/users/${userId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ role: UserRole.ADMIN });
+    expect(promotedUser.status).toBe(200);
+    const deactivatedUser = await agent
+      .patch(`/api/admin/users/${userId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: false });
+    expect(deactivatedUser.status).toBe(200);
+    const reactivatedUser = await agent
+      .patch(`/api/admin/users/${userId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: true });
+    expect(reactivatedUser.status).toBe(200);
+
     const auditResponse = await agent.get("/api/admin/audit-logs");
     expect(auditResponse.status).toBe(200);
-    expect(auditResponse.body.auditLogs).toEqual(
+    const records = await auditRepository.find({
+      where: { entityId: In([componentId, userId]) },
+    });
+    expect(records).toHaveLength(8);
+    expect(
+      records.every(
+        (record) =>
+          record.userId === admin.id &&
+          record.usernameSnapshot === admin.username,
+      ),
+    ).toBe(true);
+
+    const componentRecords = records.filter(
+      (record) => record.entityId === componentId,
+    );
+    expect(componentRecords.map((record) => record.action).sort()).toEqual(
+      [
+        "COMPONENT_ARCHIVED",
+        "COMPONENT_CREATED",
+        "COMPONENT_UPDATED",
+        "COMPONENT_UPDATED",
+      ].sort(),
+    );
+    expect(
+      componentRecords.every((record) => record.entityType === "component"),
+    ).toBe(true);
+    expect(
+      componentRecords.find((record) => record.action === "COMPONENT_ARCHIVED")
+        ?.details.changedFields,
+    ).toEqual(["isActive"]);
+    expect(componentRecords).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          entityId: componentId,
-          usernameSnapshot: admin.username,
-        }),
-        expect.objectContaining({
-          entityId: userId,
-          usernameSnapshot: admin.username,
+          action: "COMPONENT_UPDATED",
+          details: { changedFields: ["isActive"] },
         }),
       ]),
     );
+
+    const userRecords = records.filter((record) => record.entityId === userId);
+    expect(userRecords.map((record) => record.action).sort()).toEqual(
+      ["USER_CREATED", "USER_UPDATED", "USER_UPDATED", "USER_UPDATED"].sort(),
+    );
+    expect(userRecords.every((record) => record.entityType === "user")).toBe(
+      true,
+    );
+    expect(
+      userRecords
+        .filter((record) => record.action === "USER_UPDATED")
+        .map((record) => record.details.changedFields),
+    ).toEqual(expect.arrayContaining([["role"], ["isActive"], ["isActive"]]));
+    expect(await transactionRepository.countBy({ componentId })).toBe(1);
+    expect(
+      records.some((record) => record.action === StockAction.STOCK_IN),
+    ).toBe(false);
   });
 
   it("requires CSRF and protects admin component create/edit/archive operations", async () => {
@@ -466,6 +649,175 @@ describe("PostgreSQL-backed public API", () => {
     ).toBe(200);
   });
 
+  it("reactivates components without changing stock or transaction history", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(admin);
+    const componentId = fixtureComponentIds.at(-1);
+    if (!componentId) {
+      throw new Error("Missing database test component fixture");
+    }
+
+    const stockIn = await agent
+      .post(`/api/components/${componentId}/stock-transactions`)
+      .set("x-csrf-token", csrfToken)
+      .send({ type: StockAction.STOCK_IN, quantity: 3 });
+    expect(stockIn.status).toBe(201);
+    const transactionBeforeArchive =
+      await transactionRepository.findOneByOrFail({
+        id: stockIn.body.transaction.id,
+      });
+
+    const archived = await agent
+      .patch(`/api/components/${componentId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: false });
+    expect(archived.status).toBe(200);
+    expect(
+      (await request(app).get("/api/components")).body.components,
+    ).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: componentId })]),
+    );
+
+    const reactivated = await agent
+      .patch(`/api/components/${componentId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: true });
+    expect(reactivated.status).toBe(200);
+    expect(reactivated.body.component).toMatchObject({
+      id: componentId,
+      currentQuantity: 7,
+      isActive: true,
+    });
+
+    const inventory = await request(app).get("/api/components");
+    const detail = await request(app).get(`/api/components/${componentId}`);
+    expect(inventory.body.components).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: componentId, currentQuantity: 7 }),
+      ]),
+    );
+    expect(detail.body.component.currentQuantity).toBe(7);
+    expect(
+      await transactionRepository.findOneByOrFail({
+        id: transactionBeforeArchive.id,
+      }),
+    ).toMatchObject({
+      componentId,
+      previousQuantity: 4,
+      newQuantity: 7,
+      quantityChange: 3,
+      username: admin.username,
+    });
+  });
+
+  it("uploads, replaces, and rolls back component photos consistently", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(admin);
+    const componentId = fixtureComponentIds.at(-1);
+    if (!componentId) {
+      throw new Error("Missing database test component fixture");
+    }
+    const photoEndpoint = `/api/admin/components/${componentId}/photo`;
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+      "base64",
+    );
+
+    const unsupported = await agent
+      .post(photoEndpoint)
+      .set("x-csrf-token", csrfToken)
+      .set("Content-Type", "image/gif")
+      .send(png);
+    expect(unsupported.status).toBe(415);
+    expect(unsupported.body.error.code).toBe("UNSUPPORTED_IMAGE_TYPE");
+
+    const oversizedPng = Buffer.alloc(MAX_COMPONENT_PHOTO_BYTES + 1);
+    png.copy(oversizedPng);
+    const oversized = await agent
+      .post(photoEndpoint)
+      .set("x-csrf-token", csrfToken)
+      .set("Content-Type", "image/png")
+      .send(oversizedPng);
+    expect(oversized.status).toBe(413);
+    expect(oversized.body.error.code).toBe("REQUEST_TOO_LARGE");
+
+    const uploaded = await agent
+      .post(photoEndpoint)
+      .set("x-csrf-token", csrfToken)
+      .set("Content-Type", "image/png")
+      .send(png);
+    expect(uploaded.status).toBe(200);
+    const originalPhotoPath = uploaded.body.component.photoPath as string;
+    expect(await repository.findOneByOrFail({ id: componentId })).toMatchObject(
+      { photoPath: originalPhotoPath },
+    );
+    expect(await readFile(getStoredPhotoPath(originalPhotoPath))).toEqual(png);
+
+    const replacementPng = png;
+    const replacement = await agent
+      .post(photoEndpoint)
+      .set("x-csrf-token", csrfToken)
+      .set("Content-Type", "image/png")
+      .send(replacementPng);
+    expect(replacement.status).toBe(200);
+    const replacementPhotoPath = replacement.body.component.photoPath as string;
+    expect(replacementPhotoPath).not.toBe(originalPhotoPath);
+    expect(await readFile(getStoredPhotoPath(replacementPhotoPath))).toEqual(
+      replacementPng,
+    );
+    await expect(
+      readFile(getStoredPhotoPath(originalPhotoPath)),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const triggerSuffix = randomUUID().replaceAll("-", "");
+    const triggerName = `fail_photo_audit_${triggerSuffix}`;
+    const functionName = `fail_photo_audit_fn_${triggerSuffix}`;
+    await AppDataSource.query(`
+      CREATE FUNCTION "${functionName}"() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.entity_id = '${componentId}'::uuid THEN
+          RAISE EXCEPTION 'injected photo metadata failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$
+    `);
+    await AppDataSource.query(`
+      CREATE TRIGGER "${triggerName}"
+      BEFORE INSERT ON "audit_logs"
+      FOR EACH ROW EXECUTE FUNCTION "${functionName}"()
+    `);
+
+    try {
+      const filesBeforeFailure = (
+        await readdir(getComponentPhotoDirectory())
+      ).sort();
+      const failedReplacement = await agent
+        .post(photoEndpoint)
+        .set("x-csrf-token", csrfToken)
+        .set("Content-Type", "image/png")
+        .send(png);
+      expect(failedReplacement.status).toBe(500);
+      expect(
+        await repository.findOneByOrFail({ id: componentId }),
+      ).toMatchObject({ photoPath: replacementPhotoPath });
+      expect(await readFile(getStoredPhotoPath(replacementPhotoPath))).toEqual(
+        replacementPng,
+      );
+      expect((await readdir(getComponentPhotoDirectory())).sort()).toEqual(
+        filesBeforeFailure,
+      );
+    } finally {
+      await AppDataSource.query(
+        `DROP TRIGGER IF EXISTS "${triggerName}" ON "audit_logs"`,
+      );
+      await AppDataSource.query(`DROP FUNCTION IF EXISTS "${functionName}"()`);
+    }
+  });
+
   it("hashes, changes roles, and deactivates users while revoking their sessions", async () => {
     const admin = await createUser(UserRole.ADMIN);
     const { agent: adminAgent, csrfToken } = await login(admin);
@@ -491,6 +843,12 @@ describe("PostgreSQL-backed public API", () => {
     expect(await compare(password, createdEntity.passwordHash)).toBe(true);
 
     const engineer = await login(createdEntity, password);
+    expect(
+      await AppDataSource.query(
+        `SELECT "sid" FROM "sessions" WHERE "sess"->>'userId' = $1`,
+        [createdId],
+      ),
+    ).toHaveLength(1);
     expect((await engineer.agent.get("/api/admin/audit-logs")).status).toBe(
       403,
     );
@@ -509,6 +867,12 @@ describe("PostgreSQL-backed public API", () => {
       .set("x-csrf-token", csrfToken)
       .send({ isActive: false });
     expect(deactivated.status).toBe(200);
+    expect(
+      await AppDataSource.query(
+        `SELECT "sid" FROM "sessions" WHERE "sess"->>'userId' = $1`,
+        [createdId],
+      ),
+    ).toHaveLength(0);
     expect((await engineer.agent.get("/api/admin/audit-logs")).status).toBe(
       401,
     );
@@ -545,6 +909,23 @@ describe("PostgreSQL-backed public API", () => {
         password,
       });
     expect(rejectedLogin.status).toBe(401);
+
+    const reactivated = await adminAgent
+      .patch(`/api/admin/users/${createdId}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: true });
+    expect(reactivated.status).toBe(200);
+    expect((await engineer.agent.get("/api/admin/audit-logs")).status).toBe(
+      401,
+    );
+    expect(
+      (await engineer.agent.get("/api/auth/session")).body.user,
+    ).toBeNull();
+
+    const freshSession = await login(createdEntity, password);
+    expect((await freshSession.agent.get("/api/admin/audit-logs")).status).toBe(
+      200,
+    );
   });
 
   it("records stock-in, stock-out, and absolute adjustments with filtered history", async () => {
@@ -606,6 +987,160 @@ describe("PostgreSQL-backed public API", () => {
     ).toMatchObject({
       totalStockQuantity: 8,
     });
+  });
+
+  it("paginates transaction history deterministically with combined filters", async () => {
+    const user = await createUser(UserRole.ENGINEER);
+    const { agent, csrfToken } = await login(user);
+    const componentId = fixtureComponentIds.at(-1);
+    if (!componentId) {
+      throw new Error("Missing database test component fixture");
+    }
+    const operations = [
+      { type: StockAction.STOCK_IN, quantity: 1 },
+      { type: StockAction.STOCK_OUT, quantity: 1 },
+      { type: StockAction.STOCK_IN, quantity: 2 },
+      { type: StockAction.STOCK_OUT, quantity: 1 },
+      { type: StockAction.STOCK_IN, quantity: 3 },
+    ];
+    const transactionIds: string[] = [];
+    for (const operation of operations) {
+      const response = await agent
+        .post(`/api/components/${componentId}/stock-transactions`)
+        .set("x-csrf-token", csrfToken)
+        .send(operation);
+      expect(response.status).toBe(201);
+      transactionIds.push(response.body.transaction.id as string);
+    }
+
+    const fixedTimestamp = "2025-01-01T00:00:00.000Z";
+    await AppDataSource.query(
+      `UPDATE "stock_transactions" SET "created_at" = $1 WHERE "component_id" = $2`,
+      [fixedTimestamp, componentId],
+    );
+    const expectedIds = [...transactionIds].sort().reverse();
+    const pages = [];
+    for (const offset of [0, 2, 4]) {
+      const response = await agent.get(
+        `/api/transactions?componentId=${componentId}&limit=2&offset=${offset}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        total: 5,
+        limit: 2,
+        offset,
+      });
+      pages.push(
+        (response.body.transactions as Array<{ id: string }>).map(
+          (transaction) => transaction.id,
+        ),
+      );
+    }
+    expect(pages).toEqual([
+      expectedIds.slice(0, 2),
+      expectedIds.slice(2, 4),
+      expectedIds.slice(4, 5),
+    ]);
+    expect(new Set(pages.flat()).size).toBe(5);
+    const repeatedFirstPage = await agent.get(
+      `/api/transactions?componentId=${componentId}&limit=2&offset=0`,
+    );
+    expect(
+      repeatedFirstPage.body.transactions.map(
+        (transaction: { id: string }) => transaction.id,
+      ),
+    ).toEqual(expectedIds.slice(0, 2));
+
+    const encodedTimestamp = encodeURIComponent(fixedTimestamp);
+    const filteredPages = [];
+    for (const offset of [0, 1, 2]) {
+      const response = await agent.get(
+        `/api/transactions?componentId=${componentId}&actionType=${StockAction.STOCK_IN}&from=${encodedTimestamp}&to=${encodedTimestamp}&limit=1&offset=${offset}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        total: 3,
+        limit: 1,
+        offset,
+      });
+      filteredPages.push(
+        (response.body.transactions as Array<{ id: string }>).map(
+          (transaction) => transaction.id,
+        ),
+      );
+    }
+    const expectedFilteredIds = expectedIds.filter((id) =>
+      operations.some(
+        (operation, index) =>
+          operation.type === StockAction.STOCK_IN &&
+          transactionIds[index] === id,
+      ),
+    );
+    expect(filteredPages.flat()).toEqual(expectedFilteredIds);
+    expect(new Set(filteredPages.flat()).size).toBe(3);
+  });
+
+  it("paginates audit logs by stable timestamp and ID order", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent } = await login(admin);
+    const componentId = fixtureComponentIds.at(-1);
+    if (!componentId) {
+      throw new Error("Missing database test component fixture");
+    }
+    const auditIds = [1, 2, 3, 4, 5].map(
+      (index) =>
+        `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+    );
+    const fixedTimestamp = "2025-01-01T00:00:00.000Z";
+    for (const [index, id] of auditIds.entries()) {
+      await AppDataSource.query(
+        `INSERT INTO "audit_logs" ("id", "user_id", "username_snapshot", "action", "entity_type", "entity_id", "details", "created_at")
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+        [
+          id,
+          admin.id,
+          admin.username,
+          `PAGINATION_${index + 1}`,
+          "component",
+          componentId,
+          JSON.stringify({ sequence: index + 1 }),
+          fixedTimestamp,
+        ],
+      );
+    }
+
+    const expectedIds = [...auditIds].sort().reverse();
+    const pages = [];
+    for (const offset of [0, 2, 4]) {
+      const response = await agent.get(
+        `/api/admin/audit-logs?limit=2&offset=${offset}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        total: auditIds.length,
+        limit: 2,
+        offset,
+      });
+      pages.push(
+        (response.body.auditLogs as Array<{ id: string }>).map(
+          (record) => record.id,
+        ),
+      );
+    }
+    expect(pages).toEqual([
+      expectedIds.slice(0, 2),
+      expectedIds.slice(2, 4),
+      expectedIds.slice(4, 5),
+    ]);
+    expect(new Set(pages.flat()).size).toBe(auditIds.length);
+    const repeatedFirstPage = await agent.get(
+      "/api/admin/audit-logs?limit=2&offset=0",
+    );
+    expect(
+      repeatedFirstPage.body.auditLogs.map(
+        (record: { id: string }) => record.id,
+      ),
+    ).toEqual(expectedIds.slice(0, 2));
   });
 
   it("rejects invalid quantities, excessive comments, and insufficient stock", async () => {

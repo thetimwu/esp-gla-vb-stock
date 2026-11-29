@@ -6,7 +6,10 @@ import type { Logger } from "pino";
 import { createComponentRouter } from "./routes/componentRoutes.js";
 import { createPublicStatisticsController } from "./controllers/componentController.js";
 import { createHealthRouter } from "./routes/healthRoutes.js";
-import { createAuthRouter } from "./routes/authRoutes.js";
+import {
+  createAuthRouter,
+  type LoginRateLimitConfig,
+} from "./routes/authRoutes.js";
 import {
   createAdminRouter,
   createTransactionHistoryRouter,
@@ -55,6 +58,7 @@ export interface AppDependencies {
   historyReader?: HistoryReader;
   stockOperations?: StockOperationService;
   photoStorage?: ComponentPhotoStorage;
+  loginRateLimit?: LoginRateLimitConfig;
 }
 
 export function createApp({
@@ -68,6 +72,7 @@ export function createApp({
   historyReader: providedHistoryReader = historyReader,
   stockOperations = stockOperationService,
   photoStorage = componentPhotoStorage,
+  loginRateLimit,
 }: AppDependencies): Express {
   const app = express();
   const environment = parseEnvironment();
@@ -90,7 +95,7 @@ export function createApp({
     "/api/health",
     createHealthRouter({ checkDatabaseConnection, logger }),
   );
-  app.use("/api/auth", sessionHandler, createAuthRouter(auth));
+  app.use("/api/auth", sessionHandler, createAuthRouter(auth, loginRateLimit));
   app.use(
     "/api/components",
     createComponentRouter(

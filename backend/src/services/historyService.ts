@@ -65,7 +65,7 @@ export const historyReader: HistoryReader = {
         createdAt: true,
       },
       where: transactionWhere(filters),
-      order: { createdAt: "DESC" },
+      order: { createdAt: "DESC", id: "DESC" },
       take: limit,
       skip: offset,
     });
@@ -76,7 +76,7 @@ export const historyReader: HistoryReader = {
     const [records, total] = await AppDataSource.getRepository(
       AuditLog,
     ).findAndCount({
-      order: { createdAt: "DESC" },
+      order: { createdAt: "DESC", id: "DESC" },
       take: limit,
       skip: offset,
     });

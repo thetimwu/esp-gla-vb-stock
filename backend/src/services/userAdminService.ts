@@ -146,7 +146,15 @@ export const userAdminService: UserAdminService = {
         }
         if (changes.username !== undefined) user.username = changes.username;
         if (changes.role !== undefined) user.role = changes.role;
-        if (changes.isActive !== undefined) user.isActive = changes.isActive;
+        if (changes.isActive !== undefined) {
+          if (user.isActive && !changes.isActive) {
+            await manager.query(
+              `DELETE FROM "sessions" WHERE "sess"->>'userId' = $1`,
+              [user.id],
+            );
+          }
+          user.isActive = changes.isActive;
+        }
         if (changes.password !== undefined) {
           user.passwordHash = await hash(changes.password, 12);
         }

@@ -38,6 +38,7 @@ An Admin has full control over inventory and user management. Admins can do ever
 - View all stock transaction history and administrative audit logs.
 
 There is no public registration. Admins create accounts and set initial passwords. Deactivation and component archiving preserve records needed for historical transactions; do not hard-delete users, components, stock transactions, or audit records through ordinary application workflows.
+Deactivating a user revokes their persisted sessions immediately; reactivating the account does not restore those sessions and requires a fresh login.
 
 The backend must reject an attempt to deactivate or demote the last active ADMIN. Component-photo uploads accept JPEG, PNG, or WebP images no larger than 5 MB; they are stored under generated filenames in persistent local `ESPImages` storage and made available through a public read-only image path.
 

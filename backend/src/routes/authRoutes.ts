@@ -17,11 +17,23 @@ const credentialsSchema = z
   })
   .strict();
 
-export function createAuthRouter(auth: AuthService): Router {
+export interface LoginRateLimitConfig {
+  windowMs: number;
+  limit: number;
+}
+
+const defaultLoginRateLimitConfig: LoginRateLimitConfig = {
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+};
+
+export function createAuthRouter(
+  auth: AuthService,
+  loginRateLimitConfig: LoginRateLimitConfig = defaultLoginRateLimitConfig,
+): Router {
   const router = Router();
   const loginLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 10,
+    ...loginRateLimitConfig,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     handler: (_request, response) => {
