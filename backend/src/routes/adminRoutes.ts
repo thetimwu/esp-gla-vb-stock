@@ -214,6 +214,10 @@ export function createTransactionHistoryRouter(
 ): Router {
   const router = Router();
   router.use(sessionHandler, requireActiveUser(auth));
+  router.get("/components", async (_request, response) => {
+    const components = await history.listTransactionComponents();
+    response.status(200).json({ components });
+  });
   router.get("/", async (request, response) => {
     const pagination = transactionQuerySchema.safeParse(request.query);
     if (!pagination.success) throw pagination.error;

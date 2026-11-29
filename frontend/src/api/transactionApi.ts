@@ -23,6 +23,12 @@ export interface TransactionHistoryPage {
   offset: number;
 }
 
+export interface TransactionComponentOption {
+  id: string;
+  name: string;
+  isArchived: boolean;
+}
+
 export interface TransactionHistoryQuery {
   limit: number;
   offset: number;
@@ -118,6 +124,89 @@ function parsePage(value: unknown): TransactionHistoryPage {
     limit: value.limit,
     offset: value.offset,
   };
+}
+
+function parseTransactionComponentOptions(
+  value: unknown,
+): TransactionComponentOption[] {
+  if (!isRecord(value) || !Array.isArray(value.components)) {
+    throw new TransactionHistoryApiError(
+      "The inventory service returned unexpected transaction component options.",
+      0,
+      "INVALID_RESPONSE",
+    );
+  }
+
+  return value.components.map((component) => {
+    if (
+      !isRecord(component) ||
+      typeof component.id !== "string" ||
+      typeof component.name !== "string" ||
+      typeof component.isArchived !== "boolean"
+    ) {
+      throw new TransactionHistoryApiError(
+        "The inventory service returned unexpected transaction component options.",
+        0,
+        "INVALID_RESPONSE",
+      );
+    }
+
+    return {
+      id: component.id,
+      name: component.name,
+      isArchived: component.isArchived,
+    };
+  });
+}
+
+export async function fetchTransactionComponents(
+  signal?: AbortSignal,
+): Promise<TransactionComponentOption[]> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}/transactions/components`, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new TransactionHistoryApiError(
+      "Unable to reach transaction component filters. Check your connection and try again.",
+      0,
+      "NETWORK_ERROR",
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new TransactionHistoryApiError(
+      response.ok
+        ? "The inventory service returned unreadable transaction component options."
+        : "Transaction component filters could not be loaded. Please try again.",
+      response.status,
+      "INVALID_RESPONSE",
+    );
+  }
+
+  if (!response.ok) {
+    const error = isRecord(payload) ? payload.error : undefined;
+    const message = isRecord(error) ? error.message : undefined;
+    const code =
+      isRecord(error) && typeof error.code === "string" ? error.code : null;
+    throw new TransactionHistoryApiError(
+      typeof message === "string"
+        ? message
+        : "Transaction component filters could not be loaded. Please try again.",
+      response.status,
+      code,
+    );
+  }
+
+  return parseTransactionComponentOptions(payload);
 }
 
 export async function fetchTransactionHistory(

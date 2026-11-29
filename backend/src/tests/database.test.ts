@@ -385,6 +385,7 @@ describe("PostgreSQL-backed public API", () => {
     const { agent, csrfToken } = await login(engineer);
 
     expect((await agent.get("/api/transactions")).status).toBe(200);
+    expect((await agent.get("/api/transactions/components")).status).toBe(200);
     expect(
       (
         await agent
@@ -422,6 +423,9 @@ describe("PostgreSQL-backed public API", () => {
       200,
     );
     expect((await adminSession.agent.get("/api/admin/users")).status).toBe(200);
+    expect(
+      (await adminSession.agent.get("/api/transactions/components")).status,
+    ).toBe(200);
     expect((await adminSession.agent.get("/api/admin/audit-logs")).status).toBe(
       200,
     );
@@ -987,6 +991,95 @@ describe("PostgreSQL-backed public API", () => {
     ).toMatchObject({
       totalStockQuantity: 8,
     });
+  });
+
+  it("lists transaction filter components with historical names and archive state", async () => {
+    const engineer = await createUser(UserRole.ENGINEER);
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(engineer);
+    const adminSession = await login(admin);
+    const archivedComponentId = fixtureComponentIds.at(-1);
+    if (!archivedComponentId) {
+      throw new Error("Missing database test component fixture");
+    }
+    const historicalName = (
+      await repository.findOneByOrFail({ id: archivedComponentId })
+    ).name;
+
+    const activeComponent = await repository.save(
+      repository.create({
+        name: "Active component with transaction",
+        description: "",
+        partNumber: null,
+        currentQuantity: 0,
+        minimumStockLevel: 0,
+        photoPath: null,
+        attributes: {},
+        isActive: true,
+      }),
+    );
+    fixtureComponentIds.push(activeComponent.id);
+    const componentWithoutTransactions = await repository.save(
+      repository.create({
+        name: "Component without transactions",
+        description: "",
+        partNumber: null,
+        currentQuantity: 0,
+        minimumStockLevel: 0,
+        photoPath: null,
+        attributes: {},
+        isActive: true,
+      }),
+    );
+    fixtureComponentIds.push(componentWithoutTransactions.id);
+
+    for (const componentId of [archivedComponentId, activeComponent.id]) {
+      const stockIn = await agent
+        .post(`/api/components/${componentId}/stock-transactions`)
+        .set("x-csrf-token", csrfToken)
+        .send({ type: StockAction.STOCK_IN, quantity: 1 });
+      expect(stockIn.status).toBe(201);
+    }
+    const archived = await adminSession.agent
+      .patch(`/api/components/${archivedComponentId}`)
+      .set("x-csrf-token", adminSession.csrfToken)
+      .send({ name: "Current renamed archived component", isActive: false });
+    expect(archived.status).toBe(200);
+
+    const response = await agent.get("/api/transactions/components");
+    expect(response.status).toBe(200);
+    expect(response.body.components).toEqual(
+      expect.arrayContaining([
+        {
+          id: archivedComponentId,
+          name: historicalName,
+          isArchived: true,
+        },
+        {
+          id: activeComponent.id,
+          name: activeComponent.name,
+          isArchived: false,
+        },
+      ]),
+    );
+    expect(
+      response.body.components.some(
+        (component: { id: string }) =>
+          component.id === componentWithoutTransactions.id,
+      ),
+    ).toBe(false);
+    expect(
+      response.body.components.every(
+        (component: Record<string, unknown>) =>
+          Object.keys(component).sort().join(",") === "id,isArchived,name",
+      ),
+    ).toBe(true);
+    expect(
+      (await adminSession.agent.get("/api/transactions/components")).status,
+    ).toBe(200);
+    expect(
+      (await request(app).get("/api/transactions/components")).status,
+    ).toBe(401);
   });
 
   it("paginates transaction history deterministically with combined filters", async () => {

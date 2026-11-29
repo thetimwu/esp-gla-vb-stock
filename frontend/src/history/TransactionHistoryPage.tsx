@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  fetchTransactionComponents,
   fetchTransactionHistory,
   TransactionHistoryApiError,
   type TransactionAction,
+  type TransactionComponentOption,
   type TransactionHistoryPage as TransactionHistoryData,
   type TransactionHistoryQuery,
 } from "../api/transactionApi";
-import type { PublicComponent } from "../api/inventoryApi";
 
 const PAGE_SIZE = 20;
 const MAX_HISTORY_OFFSET = 100_000;
@@ -63,10 +64,8 @@ function matchesFilters(filters: HistoryFilters): boolean {
 }
 
 export default function TransactionHistoryPage({
-  components,
   onSessionExpired,
 }: {
-  components: PublicComponent[];
   onSessionExpired: () => void;
 }) {
   const [draftFilters, setDraftFilters] =
@@ -79,6 +78,16 @@ export default function TransactionHistoryPage({
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [filterError, setFilterError] = useState<string | null>(null);
+  const [componentOptions, setComponentOptions] = useState<
+    TransactionComponentOption[]
+  >([]);
+  const [isLoadingComponentOptions, setIsLoadingComponentOptions] =
+    useState(true);
+  const [componentOptionsError, setComponentOptionsError] = useState<
+    string | null
+  >(null);
+  const [componentOptionsRetryCount, setComponentOptionsRetryCount] =
+    useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -116,6 +125,29 @@ export default function TransactionHistoryPage({
 
     return () => controller.abort();
   }, [appliedFilters, offset, onSessionExpired, retryCount]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchTransactionComponents(controller.signal)
+      .then((options) => {
+        setComponentOptions(options);
+        setIsLoadingComponentOptions(false);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setIsLoadingComponentOptions(false);
+        if (
+          error instanceof TransactionHistoryApiError &&
+          error.status === 401
+        ) {
+          onSessionExpired();
+          return;
+        }
+        setComponentOptionsError(getErrorMessage(error));
+      });
+
+    return () => controller.abort();
+  }, [componentOptionsRetryCount, onSessionExpired]);
 
   function updateDraftFilter<K extends keyof HistoryFilters>(
     key: K,
@@ -200,22 +232,43 @@ export default function TransactionHistoryPage({
             <select
               id="history-component"
               value={draftFilters.componentId}
+              disabled={isLoadingComponentOptions}
               onChange={(event) =>
                 updateDraftFilter("componentId", event.target.value)
               }
             >
               <option value="">All components</option>
-              {components
-                .slice()
-                .sort((left, right) =>
-                  left.displayName.localeCompare(right.displayName),
-                )
-                .map((component) => (
-                  <option key={component.id} value={component.id}>
-                    {component.displayName}
-                  </option>
-                ))}
+              {componentOptions.map((component) => (
+                <option key={component.id} value={component.id}>
+                  {component.name}
+                  {component.isArchived ? " (Archived)" : ""}
+                </option>
+              ))}
             </select>
+            {isLoadingComponentOptions && (
+              <p className="history-filter-status" role="status">
+                Loading component filters…
+              </p>
+            )}
+            {componentOptionsError && (
+              <div className="history-error-panel" role="alert">
+                <div>
+                  <h3>Component filters unavailable</h3>
+                  <p>{componentOptionsError}</p>
+                </div>
+                <button
+                  className="button button--secondary"
+                  type="button"
+                  onClick={() => {
+                    setComponentOptionsError(null);
+                    setIsLoadingComponentOptions(true);
+                    setComponentOptionsRetryCount((count) => count + 1);
+                  }}
+                >
+                  Try again
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="history-filter-field">

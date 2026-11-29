@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { AuthUser } from "./api/authApi";
 import type { PublicComponent, PublicStatistics } from "./api/inventoryApi";
-import type { StockTransaction } from "./api/transactionApi";
+import type {
+  StockTransaction,
+  TransactionComponentOption,
+} from "./api/transactionApi";
 
 const components: PublicComponent[] = [
   {
@@ -110,6 +113,8 @@ interface AuthMockOptions {
   historyMessage?: string;
   historyDelayMs?: number;
   historyRecords?: StockTransaction[];
+  historyComponents?: TransactionComponentOption[];
+  historyComponentsStatus?: number | null;
 }
 
 interface AuthMockState {
@@ -151,6 +156,13 @@ function respondWithDashboard(
   const historyState = (authOptions.historyRecords ?? transactionRecords).map(
     (transaction) => ({ ...transaction }),
   );
+  const historyComponents =
+    authOptions.historyComponents ??
+    inventory.map((component) => ({
+      id: component.id,
+      name: component.displayName,
+      isArchived: false,
+    }));
   const loginUser = authOptions.loginUser ?? engineerUser;
   const loginStatus = authOptions.loginStatus ?? 200;
   const loginMessage =
@@ -158,6 +170,37 @@ function respondWithDashboard(
 
   fetchMock.mockImplementation(async (input, options) => {
     const url = String(input);
+    if (url.endsWith("/transactions/components")) {
+      if (authOptions.historyComponentsStatus) {
+        if (authOptions.historyComponentsStatus === 401) {
+          authState.sessionUser = null;
+        }
+        return jsonResponse(
+          {
+            error: {
+              code:
+                authOptions.historyComponentsStatus === 401
+                  ? "AUTHENTICATION_REQUIRED"
+                  : "HISTORY_UNAVAILABLE",
+              message: "Transaction component filters could not be loaded.",
+            },
+          },
+          authOptions.historyComponentsStatus,
+        );
+      }
+      if (!authState.sessionUser) {
+        return jsonResponse(
+          {
+            error: {
+              code: "AUTHENTICATION_REQUIRED",
+              message: "Login required",
+            },
+          },
+          401,
+        );
+      }
+      return jsonResponse({ components: historyComponents });
+    }
     if (url.endsWith("/components")) {
       return jsonResponse({ components: inventoryState });
     }
@@ -1362,6 +1405,7 @@ describe("public stock dashboard", () => {
       await user.click(
         await screen.findByRole("link", { name: "Transaction history" }),
       );
+      await screen.findByRole("option", { name: "Latch bolt" });
       const historyTable = await screen.findByRole("table");
       await within(historyTable).findAllByText("Hinge clamp");
 
@@ -1395,6 +1439,76 @@ describe("public stock dashboard", () => {
       const expectedEnd = new Date("2026-03-19T00:00:00");
       expectedEnd.setHours(23, 59, 59, 999);
       expect(historyUrl.searchParams.get("to")).toBe(expectedEnd.toISOString());
+    });
+
+    it("includes archived components and filters their historical transactions", async () => {
+      const archivedTransaction: StockTransaction = {
+        ...transactionRecords[0]!,
+        id: "transaction-archived-component",
+        componentId: "archived-9",
+        componentName: "Fibre Module",
+      };
+      respondWithDashboard(components, statistics, {
+        initialUser: engineerUser,
+        historyComponents: [
+          { id: "hinge-1", name: "Hinge clamp", isArchived: false },
+          { id: "archived-9", name: "Fibre Module", isArchived: true },
+        ],
+        historyRecords: [...transactionRecords, archivedTransaction],
+      });
+      render(<App />);
+      const user = userEvent.setup();
+
+      await user.click(
+        await screen.findByRole("link", { name: "Transaction history" }),
+      );
+      expect(
+        await screen.findByRole("option", { name: "Hinge clamp" }),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByRole("option", {
+          name: "Fibre Module (Archived)",
+        }),
+      ).toBeInTheDocument();
+
+      await user.selectOptions(
+        screen.getByLabelText("Component"),
+        "archived-9",
+      );
+      await user.click(screen.getByRole("button", { name: "Apply filters" }));
+
+      const historyTable = await screen.findByRole("table");
+      expect(
+        await within(historyTable).findByText("Fibre Module"),
+      ).toBeInTheDocument();
+      expect(within(historyTable).queryByText("Hinge clamp")).toBeNull();
+      const historyCall = fetchMock.mock.calls
+        .filter(([url]) => String(url).includes("/transactions?"))
+        .at(-1);
+      const historyUrl = new URL(String(historyCall?.[0]), "http://localhost");
+      expect(historyUrl.searchParams.get("componentId")).toBe("archived-9");
+
+      const filterOptionsCall = fetchMock.mock.calls.find(([url]) =>
+        String(url).endsWith("/transactions/components"),
+      );
+      expect(filterOptionsCall?.[1]?.credentials).toBe("include");
+    });
+
+    it("returns to sign-in when the transaction component-filter session expires", async () => {
+      respondWithDashboard(components, statistics, {
+        initialUser: engineerUser,
+        historyComponentsStatus: 401,
+      });
+      render(<App />);
+      const user = userEvent.setup();
+
+      await user.click(
+        await screen.findByRole("link", { name: "Transaction history" }),
+      );
+
+      expect(
+        await screen.findByRole("heading", { name: "Sign in" }),
+      ).toBeInTheDocument();
     });
 
     it("uses server-side pagination and displays page totals", async () => {

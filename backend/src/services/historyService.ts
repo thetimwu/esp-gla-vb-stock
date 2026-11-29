@@ -1,4 +1,5 @@
 import { AppDataSource } from "../config/dataSource.js";
+import { Component } from "../entities/Component.js";
 import { AuditLog } from "../entities/AuditLog.js";
 import { StockTransaction } from "../entities/StockTransaction.js";
 import type { StockAction } from "../entities/StockTransaction.js";
@@ -21,12 +22,19 @@ export interface TransactionFilters {
   to?: Date;
 }
 
+export interface TransactionComponentOption {
+  id: string;
+  name: string;
+  isArchived: boolean;
+}
+
 export interface HistoryReader {
   listTransactions(
     limit: number,
     offset: number,
     filters?: TransactionFilters,
   ): Promise<HistoryPage<StockTransaction>>;
+  listTransactionComponents(): Promise<TransactionComponentOption[]>;
   listAuditLogs(limit: number, offset: number): Promise<HistoryPage<AuditLog>>;
 }
 
@@ -70,6 +78,29 @@ export const historyReader: HistoryReader = {
       skip: offset,
     });
     return { records, total };
+  },
+
+  async listTransactionComponents() {
+    const components = await AppDataSource.getRepository(StockTransaction)
+      .createQueryBuilder("transaction")
+      .innerJoin(
+        Component,
+        "component",
+        "component.id = transaction.componentId",
+      )
+      .select("transaction.componentId", "id")
+      .addSelect("transaction.componentName", "name")
+      .addSelect("NOT component.isActive", "isArchived")
+      .distinctOn(["transaction.componentId"])
+      .orderBy("transaction.componentId", "ASC")
+      .addOrderBy("transaction.createdAt", "DESC")
+      .addOrderBy("transaction.id", "DESC")
+      .getRawMany<TransactionComponentOption>();
+
+    return components.sort(
+      (left, right) =>
+        left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    );
   },
 
   async listAuditLogs(limit, offset) {

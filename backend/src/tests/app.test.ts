@@ -139,6 +139,7 @@ function createTestApp(
   };
   const historyReader: HistoryReader = overrides.historyReader ?? {
     listTransactions: vi.fn(async () => ({ records: [], total: 0 })),
+    listTransactionComponents: vi.fn(async () => []),
     listAuditLogs: vi.fn(async () => ({ records: [], total: 0 })),
   };
   const stockOperations: StockOperationService = overrides.stockOperations ?? {

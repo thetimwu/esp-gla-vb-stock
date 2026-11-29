@@ -1115,7 +1115,6 @@ function App() {
       </main>
       {historyView && (
         <TransactionHistoryPage
-          components={components}
           onSessionExpired={handleHistorySessionExpired}
         />
       )}

@@ -135,6 +135,8 @@ This design prevents concurrent requests from silently overwriting one another a
 
 `GET /api/transactions` is available to authenticated active ENGINEER and ADMIN users. It supports `limit` (1–100), `offset` (0–100000), and optional `componentId` (UUID), `actionType` (`STOCK_IN`, `STOCK_OUT`, `ADJUSTMENT`), `from`, and `to` ISO timestamps. Date bounds are inclusive and `from` cannot be later than `to`. Transaction and audit-log pages sort by creation time descending, with record ID descending as a stable tie-breaker.
 
+`GET /api/transactions/components` uses the same ENGINEER/ADMIN authentication boundary and returns `{ "components": [{ "id", "name", "isArchived" }] }` for components with transaction records. The name is taken from the most recent historical component-name snapshot; no user or administrative fields are included.
+
 ## Implementation plan and API milestones
 
 ### Migration milestone
@@ -149,7 +151,7 @@ This design prevents concurrent requests from silently overwriting one another a
 
 - Public endpoints: `GET /api/components`, `GET /api/components/:id`, and `GET /api/statistics`; no session is created for these requests.
 - Authentication endpoints: `GET /api/auth/csrf-token`, `POST /api/auth/login`, `GET /api/auth/session`, and `POST /api/auth/logout`.
-- Protected history endpoints: `GET /api/transactions` for active ENGINEER/ADMIN users and `GET /api/admin/audit-logs` for ADMIN users.
+- Protected history endpoints: `GET /api/transactions` and `GET /api/transactions/components` for active ENGINEER/ADMIN users, and `GET /api/admin/audit-logs` for ADMIN users.
 - ADMIN component endpoints: `GET /api/admin/components`, `GET /api/admin/components/:id`, `POST /api/components`, and `PATCH /api/components/:id` for definitions, minimum levels, photo references, attributes, and archive state. Quantity is deliberately not accepted.
 - ADMIN user endpoints: `GET/POST /api/admin/users` and `PATCH /api/admin/users/:userId`. Responses never include password hashes.
 - All state-changing routes require a valid CSRF token. Role and active-account checks are backend middleware; deactivation revokes persisted sessions in the account-update transaction.
