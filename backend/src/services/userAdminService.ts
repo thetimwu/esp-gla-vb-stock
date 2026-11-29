@@ -1,9 +1,8 @@
 import { hash } from "bcryptjs";
 import { AppDataSource } from "../config/dataSource.js";
 import { ApiError } from "../errors/ApiError.js";
-import { AuditLog } from "../entities/AuditLog.js";
-import { User, type UserRole } from "../entities/User.js";
-import type { EntityManager } from "typeorm";
+import { User, UserRole } from "../entities/User.js";
+import { writeAuditLog } from "./auditLogService.js";
 
 export interface UserChanges {
   username?: string;
@@ -46,22 +45,6 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
-async function saveAudit(
-  manager: EntityManager,
-  actorId: string,
-  user: User,
-  action: string,
-  changedFields: string[],
-): Promise<void> {
-  await manager.getRepository(AuditLog).save({
-    userId: actorId,
-    action,
-    entityType: "user",
-    entityId: user.id,
-    details: { changedFields },
-  });
-}
-
 export interface UserAdminService {
   list(): Promise<AdminUser[]>;
   create(
@@ -100,10 +83,13 @@ export const userAdminService: UserAdminService = {
           isActive: true,
           passwordChangeRequired: false,
         });
-        await saveAudit(manager, actorId, user, "USER_CREATED", [
-          "username",
-          "role",
-        ]);
+        await writeAuditLog(manager, {
+          actorId,
+          action: "USER_CREATED",
+          entityType: "user",
+          entityId: user.id,
+          details: { changedFields: ["username", "role"] },
+        });
         return toAdminUser(user);
       });
     } catch (error) {
@@ -118,9 +104,45 @@ export const userAdminService: UserAdminService = {
     try {
       return await AppDataSource.transaction(async (manager) => {
         const repository = manager.getRepository(User);
-        const user = await repository.findOne({ where: { id } });
+        const activeAdmins = await repository
+          .createQueryBuilder("user")
+          .select(["user.id"])
+          .where("user.role = :role AND user.isActive = :isActive", {
+            role: UserRole.ADMIN,
+            isActive: true,
+          })
+          .orderBy("user.id", "ASC")
+          .setLock("pessimistic_write")
+          .getMany();
+        const user = await repository.findOne({
+          where: { id },
+          lock: { mode: "pessimistic_write" },
+        });
         if (!user) {
           throw new ApiError(404, "USER_NOT_FOUND", "User not found");
+        }
+        const actor = await repository.findOne({
+          where: { id: actorId },
+          select: { id: true, username: true },
+        });
+        if (!actor) {
+          throw new ApiError(
+            401,
+            "ACTOR_NOT_FOUND",
+            "The acting user is unavailable",
+          );
+        }
+        const removesActiveAdmin =
+          user.role === UserRole.ADMIN &&
+          user.isActive &&
+          ((changes.role !== undefined && changes.role !== UserRole.ADMIN) ||
+            changes.isActive === false);
+        if (removesActiveAdmin && activeAdmins.length <= 1) {
+          throw new ApiError(
+            409,
+            "LAST_ACTIVE_ADMIN",
+            "The last active administrator cannot be deactivated or demoted",
+          );
         }
         if (changes.username !== undefined) user.username = changes.username;
         if (changes.role !== undefined) user.role = changes.role;
@@ -129,10 +151,19 @@ export const userAdminService: UserAdminService = {
           user.passwordHash = await hash(changes.password, 12);
         }
         const saved = await repository.save(user);
-        await saveAudit(manager, actorId, saved, "USER_UPDATED", [
-          ...Object.keys(changes).filter((key) => key !== "password"),
-          ...(changes.password === undefined ? [] : ["passwordChanged"]),
-        ]);
+        await writeAuditLog(manager, {
+          actorId,
+          action: "USER_UPDATED",
+          entityType: "user",
+          entityId: saved.id,
+          actorUsernameSnapshot: actor.username,
+          details: {
+            changedFields: [
+              ...Object.keys(changes).filter((key) => key !== "password"),
+              ...(changes.password === undefined ? [] : ["passwordChanged"]),
+            ],
+          },
+        });
         return toAdminUser(saved);
       });
     } catch (error) {

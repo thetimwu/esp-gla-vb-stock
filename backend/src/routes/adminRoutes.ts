@@ -1,4 +1,5 @@
-import { Router } from "express";
+import express, { Router } from "express";
+import type { Logger } from "pino";
 import { z } from "zod";
 import { ApiError } from "../errors/ApiError.js";
 import { UserRole } from "../entities/User.js";
@@ -23,6 +24,12 @@ import {
   historyReader,
   type HistoryReader,
 } from "../services/historyService.js";
+import {
+  componentPhotoStorage,
+  isManagedComponentPhotoPath,
+  validateComponentPhoto,
+  type ComponentPhotoStorage,
+} from "../services/componentPhotoStorage.js";
 
 const userCreateSchema = z
   .object({
@@ -74,8 +81,10 @@ export function createAdminRouter(
   auth: AuthService,
   userManager: UserAdminService,
   componentManager: ComponentAdminService,
+  logger: Logger,
   sessionHandler: RequestHandler = sessionMiddleware,
   history: HistoryReader = historyReader,
+  photoStorage: ComponentPhotoStorage = componentPhotoStorage,
 ): Router {
   const router = Router();
   router.use(sessionHandler, requireActiveUser(auth), requireAdmin);
@@ -94,6 +103,56 @@ export function createAdminRouter(
       const component = await componentManager.findById(componentId);
       if (!component) {
         throw new ApiError(404, "COMPONENT_NOT_FOUND", "Component not found");
+      }
+      response.status(200).json({ component });
+    },
+  );
+
+  router.post(
+    "/components/:componentId/photo",
+    verifyCsrfToken,
+    validateParams(componentAdminIdParamsSchema),
+    express.raw({ type: () => true, limit: "5mb" }),
+    async (request, response) => {
+      const { componentId } = componentAdminIdParamsSchema.parse(
+        request.params,
+      );
+      const { buffer, mediaType } = validateComponentPhoto(
+        request.body,
+        request.get("content-type"),
+      );
+      const current = await componentManager.findById(componentId);
+      if (!current) {
+        throw new ApiError(404, "COMPONENT_NOT_FOUND", "Component not found");
+      }
+      const photoPath = await photoStorage.store(buffer, mediaType);
+      let component;
+      try {
+        component = await componentManager.update(
+          componentId,
+          { photoPath },
+          request.user!.id,
+        );
+      } catch (error) {
+        try {
+          await photoStorage.remove(photoPath);
+        } catch (cleanupError) {
+          logger.error(
+            { err: cleanupError, componentId },
+            "Unable to remove an unreferenced component photo",
+          );
+        }
+        throw error;
+      }
+      if (current.photoPath && isManagedComponentPhotoPath(current.photoPath)) {
+        try {
+          await photoStorage.remove(current.photoPath);
+        } catch (cleanupError) {
+          logger.warn(
+            { err: cleanupError, componentId },
+            "Unable to remove the replaced component photo",
+          );
+        }
       }
       response.status(200).json({ component });
     },

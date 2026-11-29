@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+ESPImages/
 
 # Dependencies and generated output
 node_modules/

@@ -13,7 +13,7 @@ The checked-in Compose stack uses PostgreSQL 17, persists database files in the 
 - Keep `.env`, database credentials, and backups out of source control. The checked-in `.env.example` contains placeholders only.
 - Local `.env` defaults `DB_HOST=127.0.0.1`; Compose overrides the backend host to `postgres` on the private Docker network.
 
-Environment values used by the backend are `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `SESSION_SECRET`. Set `SESSION_SECRET` to a unique cryptographically random value of at least 32 characters. `TRUST_PROXY_HOPS` defaults to `0`; set it to the exact number of trusted reverse-proxy hops only when the backend port is firewalled to those proxies. Production must terminate TLS at the trusted proxy because production session cookies are Secure. `API_HOST_BIND` and `API_HOST_PORT` control the backend host binding/port. PostgreSQL 17 is declared as `postgres:17-alpine` in Compose. A first-volume initialization script creates the separate application role with permissions to apply migrations in the database schema; the backend never uses the bootstrap administrator account. The script runs only when the named volume is first initialized. Credentials are only read from environment configuration and are not logged.
+Environment values used by the backend are `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `SESSION_SECRET`, and `PHOTO_STORAGE_PATH`. Set `SESSION_SECRET` to a unique cryptographically random value of at least 32 characters. `PHOTO_STORAGE_PATH` defaults to `../ESPImages` for host-based backend commands; Compose sets it to `/app/ESPImages` and mounts the persistent `esp_images` volume there. `TRUST_PROXY_HOPS` defaults to `0`; set it to the exact number of trusted reverse-proxy hops only when the backend port is firewalled to those proxies. Production must terminate TLS at the trusted proxy because production session cookies are Secure. `API_HOST_BIND` and `API_HOST_PORT` control the backend host binding/port. PostgreSQL 17 is declared as `postgres:17-alpine` in Compose. A first-volume initialization script creates the separate application role with permissions to apply migrations in the database schema; the backend never uses the bootstrap administrator account. The script runs only when the named volume is first initialized. Credentials are only read from environment configuration and are not logged.
 
 ## Start PostgreSQL and the backend with Docker Compose
 
@@ -158,7 +158,7 @@ Any visitor on the authorised LAN may browse public component information and st
 
 ## Persistent data, photos, and backup
 
-PostgreSQL data persists in the named `postgres_data` volume across container recreation and host reboots. Container replacement is not a backup. Photo storage has not been selected; before photo uploads are implemented, decide its persistent storage, file limits, access controls, and backup coverage.
+PostgreSQL data persists in the named `postgres_data` volume, and component photos persist in the named `esp_images` volume across container recreation and host reboots. Host-based development stores photos in the configured `ESPImages` directory. Uploads accept JPEG, PNG, and WebP files up to 5 MB, use generated filenames, and are served through the public read-only photo path. Back up the database and photo data together so component references remain valid. Container replacement is not a backup.
 
 Create a PostgreSQL custom-format backup:
 
@@ -166,7 +166,7 @@ Create a PostgreSQL custom-format backup:
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > gate-inventory.dump
 ```
 
-Keep the backup separately from the Docker host's primary data and protect it with access controls and encryption where company policy requires. Define backup frequency, retention, off-host copy, key management, recovery point objective, and recovery time objective before production use. Monitor backup completion and periodically verify restoration.
+Keep the backup separately from the Docker host's primary data and protect it with access controls and encryption where company policy requires. Define backup frequency, retention, off-host copy, key management, recovery point objective, and recovery time objective before production use. Monitor backup completion and periodically verify restoration. Include `docker compose exec -T backend tar -C /app -czf - ESPImages` in an approved backup process for the matching photo data.
 
 ### Restore
 

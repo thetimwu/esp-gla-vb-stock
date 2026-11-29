@@ -38,6 +38,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
+      PHOTO_STORAGE_PATH: /app/ESPImages
+    volumes:
+      - esp_images:/app/ESPImages
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,3 +86,4 @@ networks:
 
 volumes:
   postgres_data:
+  esp_images:

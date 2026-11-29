@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchComponent,
   fetchDashboard,
@@ -15,6 +15,8 @@ import {
 import LoginPage from "./auth/LoginPage";
 import StockOperationPanel from "./stock/StockOperationPanel";
 import TransactionHistoryPage from "./history/TransactionHistoryPage";
+import AdminPanel from "./admin/AdminPanel";
+import type { AdminUser } from "./api/adminApi";
 import "./App.css";
 
 type DashboardState =
@@ -375,6 +377,7 @@ function App() {
   const [dashboardResult, setDashboardResult] =
     useState<DashboardResult | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const retryCountRef = useRef(retryCount);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortOrder, setSortOrder] = useState<SortOrder>("name");
@@ -391,12 +394,20 @@ function App() {
   const [isHistoryRoute, setIsHistoryRoute] = useState(
     () => window.location.hash === "#transactions",
   );
+  const [isAdminRoute, setIsAdminRoute] = useState(
+    () => window.location.hash === "#admin",
+  );
   const [authenticationNotice, setAuthenticationNotice] = useState<
     string | null
   >(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const hasAuthenticatedInThisMount = useRef(false);
   const returnToHistoryAfterLogin = useRef(false);
+  const returnToAdminAfterLogin = useRef(false);
+
+  useEffect(() => {
+    retryCountRef.current = retryCount;
+  }, [retryCount]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -441,6 +452,7 @@ function App() {
       const currentHash = window.location.hash;
       setIsLoginRoute(currentHash === "#login");
       setIsHistoryRoute(currentHash === "#transactions");
+      setIsAdminRoute(currentHash === "#admin");
     }
 
     window.addEventListener("hashchange", updateRouteFromHash);
@@ -457,15 +469,17 @@ function App() {
     }
   }, [authentication, isLoginRoute]);
 
-  useEffect(() => {
-    if (
-      isHistoryRoute &&
-      (authentication.status === "anonymous" ||
-        authentication.status === "error")
-    ) {
-      requestHistorySignIn();
+  const refreshPublicDashboard = useCallback(async () => {
+    const data = await fetchDashboard();
+    detailsCache.current.clear();
+    for (const component of data.components) {
+      detailsCache.current.set(component.id, component);
     }
-  }, [authentication.status, isHistoryRoute]);
+    setDashboardResult({
+      requestId: retryCountRef.current,
+      state: { status: "ready", data },
+    });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -492,24 +506,24 @@ function App() {
     hasAuthenticatedInThisMount.current = true;
     setAuthentication({ status: "authenticated", user, csrfToken });
     setAuthenticationNotice(null);
-    const returnToHistory = returnToHistoryAfterLogin.current;
+    const returnToHistory =
+      returnToHistoryAfterLogin.current ||
+      window.location.hash === "#transactions";
+    const returnToAdmin =
+      returnToAdminAfterLogin.current || window.location.hash === "#admin";
     returnToHistoryAfterLogin.current = false;
-    window.location.hash = returnToHistory ? "#transactions" : "#top";
+    returnToAdminAfterLogin.current = false;
+    window.location.hash = returnToHistory
+      ? "#transactions"
+      : returnToAdmin
+        ? "#admin"
+        : "#top";
     setIsHistoryRoute(returnToHistory);
+    setIsAdminRoute(returnToAdmin);
     setIsLoginRoute(false);
   }
 
-  function requestHistorySignIn() {
-    returnToHistoryAfterLogin.current = true;
-    setAuthenticationNotice(
-      "Sign in to view transaction history. You will return here after login.",
-    );
-    window.location.hash = "#login";
-    setIsLoginRoute(true);
-    setIsHistoryRoute(false);
-  }
-
-  function handleHistorySessionExpired() {
+  const handleHistorySessionExpired = useCallback(() => {
     returnToHistoryAfterLogin.current = true;
     setAuthentication({ status: "anonymous" });
     setAuthenticationNotice(
@@ -518,6 +532,55 @@ function App() {
     window.location.hash = "#login";
     setIsLoginRoute(true);
     setIsHistoryRoute(false);
+    setIsAdminRoute(false);
+  }, []);
+
+  const handleAdminSessionExpired = useCallback(() => {
+    returnToAdminAfterLogin.current = true;
+    setAuthentication({ status: "anonymous" });
+    setAuthenticationNotice(
+      "Your session expired. Sign in again to continue in Administration.",
+    );
+    window.location.hash = "#login";
+    setIsLoginRoute(true);
+    setIsHistoryRoute(false);
+    setIsAdminRoute(false);
+  }, []);
+
+  function handleAdminUserUpdated(user: AdminUser) {
+    if (
+      authentication.status !== "authenticated" ||
+      user.id !== authentication.user.id
+    ) {
+      return;
+    }
+    if (!user.isActive) {
+      setAuthentication({ status: "anonymous" });
+      setAuthenticationNotice(
+        "Your account was deactivated. You have been signed out.",
+      );
+      window.location.hash = "#top";
+      setIsAdminRoute(false);
+      setIsLoginRoute(false);
+      return;
+    }
+    const updatedUser: AuthUser = {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+    };
+    setAuthentication((current) =>
+      current.status === "authenticated"
+        ? { ...current, user: updatedUser }
+        : current,
+    );
+    if (user.role !== "ADMIN") {
+      setAuthenticationNotice(
+        "Your role was changed. Administration is no longer available.",
+      );
+      window.location.hash = "#top";
+      setIsAdminRoute(false);
+    }
   }
 
   function requestStockSignIn() {
@@ -526,6 +589,7 @@ function App() {
     );
     window.location.hash = "#login";
     setIsLoginRoute(true);
+    setIsAdminRoute(false);
   }
 
   function handleStockSessionExpired() {
@@ -535,6 +599,7 @@ function App() {
     );
     window.location.hash = "#login";
     setIsLoginRoute(true);
+    setIsAdminRoute(false);
   }
 
   async function refreshCsrfTokenAfterFailure(): Promise<boolean> {
@@ -601,6 +666,7 @@ function App() {
       window.location.hash = "#top";
       setIsLoginRoute(false);
       setIsHistoryRoute(false);
+      setIsAdminRoute(false);
     } catch (error) {
       if (
         error instanceof AuthenticationApiError &&
@@ -683,6 +749,18 @@ function App() {
   const loginView = isLoginRoute && authentication.status !== "authenticated";
   const historyView =
     isHistoryRoute && authentication.status === "authenticated";
+  const protectedLoginView =
+    (isHistoryRoute || isAdminRoute) &&
+    (authentication.status === "anonymous" ||
+      authentication.status === "error");
+  const accessDeniedView =
+    isAdminRoute &&
+    authentication.status === "authenticated" &&
+    authentication.user.role !== "ADMIN";
+  const adminView =
+    isAdminRoute &&
+    authentication.status === "authenticated" &&
+    authentication.user.role === "ADMIN";
 
   return (
     <div className="app-shell">
@@ -704,7 +782,7 @@ function App() {
         </a>
         <nav className="site-nav" aria-label="Main navigation">
           <a
-            className={`site-nav__link${isHistoryRoute ? "" : " site-nav__link--active"}`}
+            className={`site-nav__link${isHistoryRoute || isAdminRoute ? "" : " site-nav__link--active"}`}
             href="#top"
           >
             Dashboard
@@ -718,7 +796,7 @@ function App() {
               Transaction history
             </a>
           )}
-          {!isHistoryRoute && (
+          {!isHistoryRoute && !isAdminRoute && (
             <span className="read-only-label">
               <span className="read-only-label__dot" aria-hidden="true" />
               Read-only dashboard
@@ -731,12 +809,13 @@ function App() {
           ) : authentication.status === "authenticated" ? (
             <>
               {authentication.user.role === "ADMIN" && (
-                <span
-                  className="site-nav__link site-nav__link--disabled"
-                  title="Administration screens are not available yet."
+                <a
+                  className={`site-nav__link${isAdminRoute ? " site-nav__link--active" : ""}`}
+                  href="#admin"
+                  aria-current={isAdminRoute ? "page" : undefined}
                 >
                   Administration
-                </span>
+                </a>
               )}
               <span
                 className="account-summary"
@@ -773,7 +852,18 @@ function App() {
                   Sign-in unavailable
                 </span>
               )}
-              <a className="button button--login" href="#login">
+              <a
+                className="button button--login"
+                href="#login"
+                onClick={() => {
+                  if (isHistoryRoute) {
+                    returnToHistoryAfterLogin.current = true;
+                  }
+                  if (isAdminRoute) {
+                    returnToAdminAfterLogin.current = true;
+                  }
+                }}
+              >
                 Log in
               </a>
             </>
@@ -787,11 +877,19 @@ function App() {
         </p>
       )}
 
-      {loginView && <LoginPage onAuthenticated={handleAuthenticated} />}
+      {(loginView || protectedLoginView) && (
+        <LoginPage onAuthenticated={handleAuthenticated} />
+      )}
       <main
         id="top"
         className="dashboard-main"
-        hidden={loginView || historyView}
+        hidden={
+          loginView ||
+          protectedLoginView ||
+          historyView ||
+          adminView ||
+          accessDeniedView
+        }
       >
         <section className="welcome-panel" aria-labelledby="page-title">
           <div className="welcome-panel__copy">
@@ -1020,6 +1118,28 @@ function App() {
           components={components}
           onSessionExpired={handleHistorySessionExpired}
         />
+      )}
+      {adminView && authentication.status === "authenticated" && (
+        <AdminPanel
+          csrfToken={authentication.csrfToken}
+          currentUser={authentication.user}
+          onSessionExpired={handleAdminSessionExpired}
+          onInventoryChanged={refreshPublicDashboard}
+          onCurrentUserUpdated={handleAdminUserUpdated}
+        />
+      )}
+      {accessDeniedView && (
+        <main className="admin-main">
+          <section className="admin-empty-state" role="alert">
+            <h1>Administrator access required</h1>
+            <p>
+              Your account does not have permission to manage this inventory.
+            </p>
+            <a className="button button--primary" href="#top">
+              Return to dashboard
+            </a>
+          </section>
+        </main>
       )}
 
       <footer className="site-footer">

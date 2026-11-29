@@ -16,6 +16,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+RUN mkdir -p /app/ESPImages && chown node:node /app/ESPImages
 USER node
 EXPOSE 3000
 CMD ["node", "dist/server.js"]

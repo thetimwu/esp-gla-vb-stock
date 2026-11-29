@@ -39,6 +39,8 @@ An Admin has full control over inventory and user management. Admins can do ever
 
 There is no public registration. Admins create accounts and set initial passwords. Deactivation and component archiving preserve records needed for historical transactions; do not hard-delete users, components, stock transactions, or audit records through ordinary application workflows.
 
+The backend must reject an attempt to deactivate or demote the last active ADMIN. Component-photo uploads accept JPEG, PNG, or WebP images no larger than 5 MB; they are stored under generated filenames in persistent local `ESPImages` storage and made available through a public read-only image path.
+
 ### Authentication prompts
 
 Only prompt for login when an unauthenticated visitor attempts an operation requiring authentication, such as updating stock, viewing transaction history, or opening administration functions. A protected-action request must be rejected by the backend when unauthenticated. The frontend should send the visitor to login and, after successful authentication, return them to the intended action where it remains valid. Opening the dashboard or viewing public statistics must never redirect to login.
@@ -94,6 +96,9 @@ Every transaction must be attributable to the authenticated user and use a serve
 10. Users and components needed by history can be deactivated or archived without erasing their historical references.
 11. The service uses PostgreSQL transactions and is accessible only through the intended LAN deployment.
 12. The frontend offers login only by explicit user choice, restores an existing session, shows account/role navigation, and preserves public dashboard access for anonymous visitors.
+13. Only ADMIN users can reach the component, user, and audit-log management interfaces; the backend independently enforces all management permissions.
+14. Component photo uploads are type/signature checked, size-limited, stored persistently, and served without exposing filesystem paths.
+15. The last active ADMIN cannot be deactivated or demoted, including under concurrent updates.
 
 ### Authorization and regression test matrix
 
@@ -115,7 +120,7 @@ Add backend/API tests for each item below as its route/service is implemented; f
 - TLS termination, reverse-proxy identity/trust configuration, and LAN certificate operations.
 - Audit-log event coverage, retention, and any export requirements.
 - Expected user count, availability expectations, and transaction conflict retry behavior.
-- Photo file formats, size limits, storage location, and backup strategy.
+- Photo backup frequency, retention, and recovery strategy.
 - LAN hostname/IP, application port, TLS/certificate arrangement, and network/firewall ownership.
 - Backup frequency, retention, recovery objectives, and the exact backup/restore tooling.
 - Development and production environment variable names and application configuration defaults.

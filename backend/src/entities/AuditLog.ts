@@ -23,6 +23,14 @@ export class AuditLog {
   @JoinColumn({ name: "user_id" })
   user!: User | null;
 
+  @Column({
+    name: "username_snapshot",
+    type: "varchar",
+    length: 100,
+    nullable: true,
+  })
+  usernameSnapshot!: string | null;
+
   @Column({ type: "varchar", length: 150 })
   action!: string;
 

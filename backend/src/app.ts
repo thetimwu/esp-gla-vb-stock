@@ -1,4 +1,5 @@
 import express, { type Express } from "express";
+import { resolve } from "node:path";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import type { Logger } from "pino";
@@ -38,6 +39,10 @@ import {
   stockOperationService,
   type StockOperationService,
 } from "./services/stockOperationService.js";
+import {
+  componentPhotoStorage,
+  type ComponentPhotoStorage,
+} from "./services/componentPhotoStorage.js";
 
 export interface AppDependencies {
   checkDatabaseConnection(): Promise<void>;
@@ -49,6 +54,7 @@ export interface AppDependencies {
   sessionHandler?: RequestHandler;
   historyReader?: HistoryReader;
   stockOperations?: StockOperationService;
+  photoStorage?: ComponentPhotoStorage;
 }
 
 export function createApp({
@@ -61,13 +67,24 @@ export function createApp({
   sessionHandler = sessionMiddleware,
   historyReader: providedHistoryReader = historyReader,
   stockOperations = stockOperationService,
+  photoStorage = componentPhotoStorage,
 }: AppDependencies): Express {
   const app = express();
+  const environment = parseEnvironment();
   app.disable("x-powered-by");
-  app.set("trust proxy", parseEnvironment().TRUST_PROXY_HOPS);
+  app.set("trust proxy", environment.TRUST_PROXY_HOPS);
   app.use(helmet());
   app.use(pinoHttp({ logger }));
   app.use(express.json({ limit: "100kb" }));
+  app.use(
+    "/api/component-photos",
+    express.static(resolve(process.cwd(), environment.PHOTO_STORAGE_PATH), {
+      dotfiles: "deny",
+      index: false,
+      immutable: true,
+      maxAge: "1y",
+    }),
+  );
 
   app.use(
     "/api/health",
@@ -98,8 +115,10 @@ export function createApp({
       auth,
       userAdmin,
       componentAdmin,
+      logger,
       sessionHandler,
       providedHistoryReader,
+      photoStorage,
     ),
   );
   app.use(createNotFoundHandler());

@@ -351,6 +351,71 @@ describe("PostgreSQL-backed public API", () => {
     );
   });
 
+  it("prevents deactivating or demoting the last active Admin", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(admin);
+
+    const deactivate = await agent
+      .patch(`/api/admin/users/${admin.id}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ isActive: false });
+    expect(deactivate.status).toBe(409);
+    expect(deactivate.body.error.code).toBe("LAST_ACTIVE_ADMIN");
+
+    const demote = await agent
+      .patch(`/api/admin/users/${admin.id}`)
+      .set("x-csrf-token", csrfToken)
+      .send({ role: UserRole.ENGINEER });
+    expect(demote.status).toBe(409);
+    expect(demote.body.error.code).toBe("LAST_ACTIVE_ADMIN");
+
+    const unchangedAdmin = await userRepository.findOneByOrFail({
+      id: admin.id,
+    });
+    expect(unchangedAdmin.role).toBe(UserRole.ADMIN);
+    expect(unchangedAdmin.isActive).toBe(true);
+    expect((await agent.get("/api/admin/users")).status).toBe(200);
+  });
+
+  it("stores actor username snapshots on new component and user audit records", async () => {
+    const admin = await createUser(UserRole.ADMIN);
+    const { agent, csrfToken } = await login(admin);
+    const createdComponent = await agent
+      .post("/api/components")
+      .set("x-csrf-token", csrfToken)
+      .send({ name: `Audit snapshot component ${randomUUID()}` });
+    expect(createdComponent.status).toBe(201);
+    const componentId = createdComponent.body.component.id as string;
+    fixtureComponentIds.push(componentId);
+
+    const createdUser = await agent
+      .post("/api/admin/users")
+      .set("x-csrf-token", csrfToken)
+      .send({
+        username: `audit-user-${randomUUID()}`,
+        password: "secure integration password",
+        role: UserRole.ENGINEER,
+      });
+    expect(createdUser.status).toBe(201);
+    const userId = createdUser.body.user.id as string;
+    fixtureUserIds.push(userId);
+
+    const auditResponse = await agent.get("/api/admin/audit-logs");
+    expect(auditResponse.status).toBe(200);
+    expect(auditResponse.body.auditLogs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entityId: componentId,
+          usernameSnapshot: admin.username,
+        }),
+        expect.objectContaining({
+          entityId: userId,
+          usernameSnapshot: admin.username,
+        }),
+      ]),
+    );
+  });
+
   it("requires CSRF and protects admin component create/edit/archive operations", async () => {
     const admin = await createUser(UserRole.ADMIN);
     const { agent, csrfToken } = await login(admin);

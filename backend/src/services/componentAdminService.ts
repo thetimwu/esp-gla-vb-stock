@@ -1,7 +1,7 @@
 import { AppDataSource } from "../config/dataSource.js";
 import { ApiError } from "../errors/ApiError.js";
-import { AuditLog } from "../entities/AuditLog.js";
 import { Component } from "../entities/Component.js";
+import { writeAuditLog } from "./auditLogService.js";
 
 export interface ComponentChanges {
   name?: string;
@@ -64,8 +64,8 @@ export const componentAdminService: ComponentAdminService = {
             attributes: changes.attributes ?? {},
           }),
         );
-        await manager.getRepository(AuditLog).save({
-          userId: actorId,
+        await writeAuditLog(manager, {
+          actorId,
           action: "COMPONENT_CREATED",
           entityType: "component",
           entityId: component.id,
@@ -94,8 +94,8 @@ export const componentAdminService: ComponentAdminService = {
       }
       Object.assign(component, changes);
       const saved = await repository.save(component);
-      await manager.getRepository(AuditLog).save({
-        userId: actorId,
+      await writeAuditLog(manager, {
+        actorId,
         action:
           changes.isActive === false
             ? "COMPONENT_ARCHIVED"

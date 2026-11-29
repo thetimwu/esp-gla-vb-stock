@@ -9,7 +9,7 @@
 - **Initial host:** Windows PC on the internal company LAN, using Docker Desktop.
 - **Future target:** Ubuntu Server.
 
-The backend includes public inventory reads, session-based authentication, access control, component/user administration, protected history reads, and atomic stock operations. The React frontend provides the public read-only dashboard, sign-in/session navigation, stock operations, and a protected paginated transaction-history page; administration screens remain unimplemented.
+The backend includes public inventory reads, session-based authentication, access control, component/user administration, protected history reads, and atomic stock operations. The React frontend provides the public read-only dashboard, sign-in/session navigation, stock operations, a protected paginated transaction-history page, and the ADMIN-only component/user/audit panel.
 
 ## System boundaries
 
@@ -46,7 +46,7 @@ Every protected request checks authentication and active-account state on the ba
 
 The public component response is an explicit allowlist: component ID, display name, description, part number, current quantity, minimum stock level, and photo URL/reference. It excludes flexible/private attributes, user data, transaction and audit records, sessions, credentials, and security configuration. `/api/statistics` returns public aggregate counts from active components only. A component is low-stock when current quantity is strictly less than its minimum.
 
-The frontend uses `VITE_API_BASE_URL` (default `/api`) and the Vite server proxies that path to `API_PROXY_TARGET`. The proxy target is server-side configuration and is not exposed to browser code. Public inventory requests use `credentials: omit`; authentication and transaction-history requests use `credentials: include`. On startup, the frontend checks `GET /api/auth/session` to restore a signed-in account; the backend's `saveUninitialized: false` session configuration avoids creating an anonymous session. A CSRF token is requested when the visitor opens the login page, and after session restoration for an authenticated account. The frontend keeps the CSRF token and account state in memory only; it does not persist passwords, session IDs, or tokens in browser storage. The role-aware header shows an Administration item to ADMIN users only, but administration screens and controls are not implemented. User-management screens remain out of scope.
+The frontend uses `VITE_API_BASE_URL` (default `/api`) and the Vite server proxies that path to `API_PROXY_TARGET`. The proxy target is server-side configuration and is not exposed to browser code. Public inventory requests use `credentials: omit`; authentication, transaction-history, and administration requests use `credentials: include`. On startup, the frontend checks `GET /api/auth/session` to restore a signed-in account; the backend's `saveUninitialized: false` session configuration avoids creating an anonymous session. A CSRF token is requested when the visitor opens the login page, and after session restoration for an authenticated account. The frontend keeps the CSRF token and account state in memory only; it does not persist passwords, session IDs, or tokens in browser storage. The role-aware header exposes Administration only to ADMIN users. Backend middleware remains authoritative for all protected writes and reads.
 
 Authentication uses an HttpOnly, SameSite=Strict session cookie backed by the PostgreSQL `sessions` table. Session IDs rotate on login; each protected request reloads the account and checks that it remains active and has the required role. Login and authenticated state-changing requests require a synchronizer CSRF token. Login attempts are rate-limited per client IP. No session middleware is applied to public dashboard endpoints.
 
@@ -58,6 +58,9 @@ Keep HTTP routing, request validation, business rules, authorization, persistenc
 - Public component responses include only component UUID, name as `displayName`, description, part number, current quantity, minimum stock level, and photo reference. They do not expose JSONB attributes, credentials, sessions, users, transactions, or audit data.
 - Validate UUID route parameters before querying PostgreSQL and return safe errors without exposing database internals.
 - Require authentication and an active account for stock writes and transaction-history reads. Require ADMIN for user administration, component administration, archiving, and audit-log access. No inventory settings endpoint is implemented.
+- Accept only JPEG, PNG, and WebP component photo uploads up to 5 MB. Validate the declared media type against the file signature, use generated filenames, store files in the configured persistent `ESPImages` directory/volume, and serve only the public photo reference. Never accept arbitrary filesystem paths for upload destinations.
+- Serialize ADMIN account changes using row locks and reject any update that would leave no active ADMIN.
+- Save a nullable actor-username snapshot with each new audit event; older audit records display an explicit unavailable fallback.
 - Keep stock changes as domain operations: validate input, verify authorization and active component/user state, lock the component row, and append its transaction atomically in one PostgreSQL transaction.
 - Keep transaction and audit history append-only through ordinary application workflows. Deactivate users and archive components instead of deleting historical references.
 - Use explicit TypeORM migrations. `synchronize` and automatic migration-on-startup remain disabled.
@@ -99,6 +102,7 @@ The API keeps the existing public response shape (`displayName`, `photoUrl`); th
 ### `audit_logs`
 
 - UUID primary key, nullable user foreign key (`SET NULL` on user deletion), action, entity type, and UUID entity ID.
+- Nullable username snapshot for historical display; existing records without a snapshot display an unavailable fallback.
 - JSONB details and server-generated creation timestamp.
 - Entity/time and user/time indexes.
 
@@ -190,8 +194,16 @@ This design prevents concurrent requests from silently overwriting one another a
 - Use `GET /api/transactions` with server-side component, action, inclusive date-range, and pagination parameters; display historical component/user snapshots and quantity changes.
 - Keep transaction records out of public dashboard responses and handle loading, empty, retry, and expired-session states.
 
-Authentication/API contracts, account recovery, photo storage, audit coverage, and other unresolved product/security decisions remain governed by [requirements.md](./requirements.md). Do not implement behavior depending on an unresolved decision until it is agreed.
+Authentication/API contracts, account recovery, photo backup policy, audit coverage, and other unresolved product/security decisions remain governed by [requirements.md](./requirements.md). Do not implement behavior depending on an unresolved decision until it is agreed.
+
+### Milestone 3F: Admin panel
+
+- Provide ADMIN-only component management for active and archived definitions, creation, supported-field edits, minimum levels, photo upload/replacement, and archive/reactivate operations. Component-management requests never accept current quantities; stock remains controlled by stock transactions.
+- Provide ADMIN-only user listing, account creation/editing, role assignment, and activation/deactivation. Never return password hashes, and prevent the last active ADMIN from being demoted or deactivated with a transactionally serialized backend guard.
+- Provide an ADMIN-only paginated audit-log view with actor username snapshots. Legacy records without snapshots display an explicit unavailable label. The current API supports pagination only; do not add unsupported filters.
+- Add `POST /api/admin/components/:componentId/photo` for CSRF-protected Admin upload and public read-only `GET /api/component-photos/:generatedFilename`. Store JPEG/PNG/WebP images up to 5 MB in persistent local `ESPImages` storage.
+- Preserve the unauthenticated public dashboard and enforce all permissions at the backend independently of React visibility.
 
 ## Open product decisions
 
-Do not invent initial component names, photos, quantities, or minimum levels. Flexible attribute validation/search behavior, photo storage, account recovery, LAN TLS/proxy configuration, and audit retention/export remain to be agreed as listed in [requirements.md](./requirements.md#decisions-still-to-make).
+Do not invent initial component names, photos, quantities, or minimum levels. Flexible attribute validation/search behavior, photo backup/recovery, account recovery, LAN TLS/proxy configuration, and audit retention/export remain to be agreed as listed in [requirements.md](./requirements.md#decisions-still-to-make).

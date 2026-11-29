@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Logger } from "pino";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -5,6 +8,7 @@ import session from "express-session";
 import { createApp } from "../app.js";
 import { createLogger } from "../config/logger.js";
 import { UserRole } from "../entities/User.js";
+import { Component } from "../entities/Component.js";
 import { StockAction, StockTransaction } from "../entities/StockTransaction.js";
 import type { AuthService } from "../services/authService.js";
 import type { ComponentAdminService } from "../services/componentAdminService.js";
@@ -18,6 +22,7 @@ import type {
 } from "../services/userAdminService.js";
 import type { HistoryReader } from "../services/historyService.js";
 import type { StockOperationService } from "../services/stockOperationService.js";
+import type { ComponentPhotoStorage } from "../services/componentPhotoStorage.js";
 
 const logger: Logger = createLogger("silent");
 const engineer = {
@@ -51,6 +56,7 @@ function createTestApp(
     userAdmin?: UserAdminService;
     historyReader?: HistoryReader;
     stockOperations?: StockOperationService;
+    photoStorage?: ComponentPhotoStorage;
   } = {},
 ) {
   const components = overrides.components ?? [];
@@ -175,6 +181,7 @@ function createTestApp(
     userAdmin,
     historyReader,
     stockOperations,
+    ...(overrides.photoStorage ? { photoStorage: overrides.photoStorage } : {}),
     sessionHandler: session({
       secret: "unit-test-session-secret-with-more-than-32-characters",
       resave: false,
@@ -276,6 +283,26 @@ describe("public component endpoints", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ component });
     expect(response.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("serves uploaded component images publicly without creating a session", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "gate-photo-route-"));
+    const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubEnv("PHOTO_STORAGE_PATH", directory);
+    try {
+      await writeFile(join(directory, "generated.png"), image);
+      const { app } = createTestApp();
+      const response = await request(app).get(
+        "/api/component-photos/generated.png",
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers["content-type"]).toMatch(/^image\/png/);
+      expect(response.headers["set-cookie"]).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   describe("authentication and authorization", () => {
@@ -475,6 +502,95 @@ describe("public component endpoints", () => {
 
       expect(update.status).toBe(400);
       expect(componentAdmin.update).not.toHaveBeenCalled();
+    });
+
+    it("protects photo uploads with Admin authorization, CSRF, and image validation", async () => {
+      const photoStorage: ComponentPhotoStorage = {
+        store: vi.fn(async () => "/api/component-photos/generated.png"),
+        remove: vi.fn(async () => {}),
+      };
+      const { app, componentAdmin } = createTestApp({ photoStorage });
+      vi.mocked(componentAdmin.findById).mockResolvedValue(
+        Object.assign(new Component(), {
+          id: component.id,
+          name: "Example component",
+          description: "",
+          partNumber: null,
+          currentQuantity: 4,
+          minimumStockLevel: 2,
+          photoPath: null,
+          attributes: {},
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+      const path = `/api/admin/components/${component.id}/photo`;
+
+      expect((await request(app).post(path)).status).toBe(401);
+
+      const engineerSession = await login(app, "engineer");
+      expect(
+        (
+          await engineerSession.agent
+            .post(path)
+            .set("x-csrf-token", engineerSession.response.body.csrfToken)
+        ).status,
+      ).toBe(403);
+
+      const { agent, response } = await login(app, "admin");
+      const csrfToken = response.body.csrfToken as string;
+      const validPng = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]);
+
+      expect(
+        (await agent.post(path).set("Content-Type", "image/png").send(validPng))
+          .status,
+      ).toBe(403);
+
+      const invalidImage = await agent
+        .post(path)
+        .set("x-csrf-token", csrfToken)
+        .set("Content-Type", "image/png")
+        .send(Buffer.from("not an image"));
+      expect(invalidImage.status).toBe(400);
+
+      const uploaded = await agent
+        .post(path)
+        .set("x-csrf-token", csrfToken)
+        .set("Content-Type", "image/png")
+        .send(validPng);
+      expect(uploaded.status).toBe(200);
+      expect(photoStorage.store).toHaveBeenCalledWith(validPng, "image/png");
+      expect(componentAdmin.update).toHaveBeenCalledWith(
+        component.id,
+        { photoPath: "/api/component-photos/generated.png" },
+        admin.id,
+      );
+
+      const previousPhoto = Object.assign(new Component(), {
+        id: component.id,
+        name: "Example component",
+        description: "",
+        partNumber: null,
+        currentQuantity: 4,
+        minimumStockLevel: 2,
+        photoPath:
+          "/api/component-photos/550e8400-e29b-41d4-a716-446655440000.png",
+        attributes: {},
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      vi.mocked(componentAdmin.findById).mockResolvedValue(previousPhoto);
+      const replaced = await agent
+        .post(path)
+        .set("x-csrf-token", csrfToken)
+        .set("Content-Type", "image/png")
+        .send(validPng);
+      expect(replaced.status).toBe(200);
+      expect(photoStorage.remove).toHaveBeenCalledWith(previousPhoto.photoPath);
     });
 
     it("allows Admins to view transaction history and audit logs", async () => {

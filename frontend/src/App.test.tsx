@@ -421,6 +421,50 @@ afterEach(() => {
 });
 
 describe("public stock dashboard", () => {
+  it("shows Administration navigation only to Admin users", async () => {
+    respondWithDashboard(components, statistics, { initialUser: adminUser });
+    render(<App />);
+
+    expect(
+      await screen.findByRole("link", { name: "Administration" }),
+    ).toHaveAttribute("href", "#admin");
+    expect(screen.getByText("Hinge clamp")).toBeInTheDocument();
+  });
+
+  it("does not show Administration navigation to Engineers", async () => {
+    respondWithDashboard(components, statistics, { initialUser: engineerUser });
+    render(<App />);
+
+    expect(await screen.findByText("Hinge clamp")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Administration" })).toBeNull();
+  });
+
+  it("asks anonymous visitors to sign in only when they open Administration", async () => {
+    window.history.replaceState(null, "", `${window.location.pathname}#admin`);
+    respondWithDashboard();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Administration" }),
+    ).toBeNull();
+  });
+
+  it("denies Engineers access to the Admin panel without redirecting them to login", async () => {
+    window.history.replaceState(null, "", `${window.location.pathname}#admin`);
+    respondWithDashboard(components, statistics, { initialUser: engineerUser });
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Administrator access required",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
+  });
+
   it("loads public statistics and inventory without login or session credentials", async () => {
     respondWithDashboard();
     render(<App />);
