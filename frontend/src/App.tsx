@@ -768,7 +768,7 @@ function App() {
         <a
           className="brand"
           href="#top"
-          aria-label="Gate Components Inventory home"
+          aria-label="VB Gate Components Inventory home"
         >
           <span className="brand__mark" aria-hidden="true">
             <span />
@@ -776,7 +776,7 @@ function App() {
             <span />
           </span>
           <span className="brand__name">
-            Gate Components
+            VB Gate Components
             <span>Inventory</span>
           </span>
         </a>
@@ -894,7 +894,7 @@ function App() {
         <section className="welcome-panel" aria-labelledby="page-title">
           <div className="welcome-panel__copy">
             <p className="eyebrow">Company inventory</p>
-            <h1 id="page-title">Gate Components Inventory</h1>
+            <h1 id="page-title">VB Gate Components Inventory</h1>
             <p className="welcome-panel__description">
               A clear view of component availability across your inventory.
             </p>
@@ -1142,7 +1142,7 @@ function App() {
       )}
 
       <footer className="site-footer">
-        <span>Gate Components Inventory</span>
+        <span>VB Gate Components Inventory</span>
         <span>Public stock dashboard · Read-only</span>
       </footer>
     </div>
