@@ -98,6 +98,7 @@ Public inventory requests use only the public component and statistics GET endpo
 - [Functional requirements and business rules](./docs/requirements.md)
 - [Architecture and data boundaries](./docs/architecture.md)
 - [Development, deployment, backup, and migration](./docs/deployment.md)
+- [Local development and reloading](./docs/local-development.md)
 - [GitHub Copilot coding instructions](./.github/copilot-instructions.md)
 
 The root [.env.example](./.env.example) contains placeholders only. Never commit real credentials or secret values.
