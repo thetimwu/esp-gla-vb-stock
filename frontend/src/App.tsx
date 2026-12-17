@@ -893,7 +893,7 @@ function App() {
       >
         <section className="welcome-panel" aria-labelledby="page-title">
           <div className="welcome-panel__copy">
-            <p className="eyebrow">Company inventory</p>
+            <p className="eyebrow">ESP Global Services GLA</p>
             <h1 id="page-title">VB Gate Components Inventory</h1>
             <p className="welcome-panel__description">
               A clear view of component availability across your inventory.

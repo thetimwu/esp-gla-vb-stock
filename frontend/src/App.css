@@ -803,8 +803,8 @@
 
 .component-card__quantities > span {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: center;
   gap: 7px;
 }
 
